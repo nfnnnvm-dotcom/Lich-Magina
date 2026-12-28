@@ -879,10 +879,17 @@ function lockNow() {
   if (document.activeElement) document.activeElement.blur();
   const hush = btn("Tắt chuông báo", () => { dlg.close(); hush.hidden = true; });
   hush.classList.add("hush");
+  /* nút Thoát: Android đóng hẳn app; iPhone không cho web app tự đóng nên chỉ dẫn cách thoát */
+  const tip = el("div", { className: "pinmsg exittip" });
+  const exit = btn("Thoát", () => {
+    if (native && native.quit) return native.quit();
+    window.close();
+    tip.textContent = "iPhone/iPad không cho app tự đóng. Bấm nút Home hoặc vuốt từ cạnh dưới lên để thoát.";
+  }, "exit");
   lockDlg.textContent = "";
   lockDlg.append(el("div", { className: "lockbox" }, el("h3", { textContent: cfg.name || "Lịch Magina" }), msg, askLock(msg, () => {
     locked = false; write("magina.left", 0); lockDlg.close(); lockDlg.textContent = "";
-  }), hush));
+  })), el("div", { className: "lockfoot" }, hush, exit, tip)); /* chân màn hình: nút Thoát nằm giữa bàn phím và mép dưới */
   raiseLock();
 }
 function appLeft() {

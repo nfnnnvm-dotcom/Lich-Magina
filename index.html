@@ -63,15 +63,22 @@ input.dial{width:112px!important;min-width:0}
 input[type=date]{padding:8px;border:1px solid #bbb;border-radius:8px}
 button.day{padding:8px 0;width:44px}
 #lockDlg{position:fixed;top:0;left:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:16px;border:0;border-radius:0;background:#fff;box-shadow:none}
-#lockDlg[open]{display:flex;overflow:auto}
+#lockDlg[open]{display:flex;flex-direction:column;overflow:auto;padding-bottom:0}
+#lockDlg::before{content:"";flex:1 1 0}
 .pwrow{display:flex;gap:8px;margin:12px auto;max-width:300px}
 input.pw{flex:1;min-width:0;padding:10px;border:1px solid #bbb;border-radius:8px;font:18px sans-serif;-webkit-user-select:text;user-select:text}
 #lockDlg::backdrop{background:#fff}
-.lockbox{margin:auto;text-align:center}
+.lockbox{margin:0 auto;text-align:center;max-width:300px}
+.lockfoot{flex:1 1 0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:10px;text-align:center;padding:8px 0}
+.lockfoot .pinmsg{max-width:300px;margin:0}
+.lockfoot .pinmsg:empty{display:none}
+.lockfoot button.exit{min-width:120px}
 .pinmsg{text-align:center;margin:8px 0}
 .pindots{text-align:center;font-size:28px;letter-spacing:12px;margin:10px 0}
-.pinkeys{display:grid;grid-template-columns:repeat(3,68px);gap:12px;justify-content:center;margin:12px 0}
-.pinkeys button{height:60px;border-radius:30px;font-size:24px;touch-action:manipulation}
+/* cỡ phím co theo chiều cao màn hình để máy nhỏ vẫn vừa một trang */
+.pinkeys{--k:clamp(34px,calc((100vh - 250px) / 5),60px);display:grid;grid-template-columns:repeat(3,calc(var(--k) + 8px));gap:calc(var(--k) / 5);justify-content:center;margin:12px 0}
+.pinkeys button{height:var(--k);border-radius:30px;padding:0;font-size:calc(var(--k) * .4);touch-action:manipulation}
+@media (max-height:560px){#lockDlg h3{margin:0}#lockDlg .pinmsg{margin:4px 0}#lockDlg .pindots{margin:4px 0;font-size:22px}#lockDlg .pinkeys{margin:6px 0}#lockDlg .lockfoot{padding:2px 0}}
 </style>
 </head>
 <body>
