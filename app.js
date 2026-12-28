@@ -20,7 +20,13 @@ let offsets = {}, editing = false, backup = null, selected = null, items = [];
 const sheets = {};
 const slot = z => cfg.clocks[z] || cfg;
 const sheetAt = z => sheets[slot(z).own];
-const saveCfg = () => { write("magina.cfg", cfg); syncWidget(); };
+/* giờ nhắc tính theo múi giờ của lịch chứa ghi chú, nên đổi đồng hồ thì phải hẹn lại chuông */
+const zoneList = () => cfg.clocks.map(c => c.tz).join();
+let alarmZones = zoneList();
+const saveCfg = () => {
+  write("magina.cfg", cfg); syncWidget();
+  if (zoneList() !== alarmZones) { alarmZones = zoneList(); syncAlarms(); }
+};
 function saveNotes() { write("magina.notes", notes); syncAlarms(); syncWidget(); }
 
 /* ---------- thời gian, âm lịch ---------- */
@@ -564,12 +570,15 @@ function exportIcs(n) {
   const esc = s => s.replace(/[\\;,]/g, "\\$&").replace(/\n/g, "\\n");
   let start = n.day; /* ngày đầu tiên thật sự rơi vào quy tắc lặp */
   for (let i = 0; i < 7 && !occurs(n, start); i++) { const d = new Date(start + "T12:00"); d.setDate(d.getDate() + 1); start = iso(d.getFullYear(), d.getMonth() + 1, d.getDate()); }
-  const d = start.replace(/-/g, ""), until = n.until ? ";UNTIL=" + n.until.replace(/-/g, "") + (timesOf(n).length ? "T235959" : "") : "";
+  const tz = timesOf(n).length ? tzOf(n.zone || 0) : "";
+  /* có múi giờ thì UNTIL phải ghi theo UTC: 23:59 ngày cuối ở múi đó */
+  const endUtc = () => { const g = Date.parse(n.until + "T23:59:59Z"); return new Date(g - (wallClock(tz, g).ms - g)).toISOString().replace(/[-:]|\.\d+/g, ""); };
+  const d = start.replace(/-/g, ""), until = n.until ? ";UNTIL=" + (tz ? endUtc() : n.until.replace(/-/g, "") + (timesOf(n).length ? "T235959" : "")) : "";
   const rule = n.repeat === "daily" ? "RRULE:FREQ=DAILY" + until : n.repeat === "week" ? "RRULE:FREQ=WEEKLY;BYDAY=" + n.days.map(x => ["SU", "MO", "TU", "WE", "TH", "FR", "SA"][x]).join(",") + until : "";
   const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Lich Magina//VI"];
   (timesOf(n).length ? timesOf(n) : [""]).forEach((t, i) => {
     lines.push("BEGIN:VEVENT", "UID:" + n.id + "-" + i + "@lichmagina", "DTSTAMP:" + new Date().toISOString().replace(/[-:]|\.\d+/g, ""),
-      t ? "DTSTART:" + d + "T" + t.replace(":", "") + "00" : "DTSTART;VALUE=DATE:" + d, ...(rule ? [rule] : []),
+      t ? "DTSTART" + (tz ? ";TZID=" + tz : "") + ":" + d + "T" + t.replace(":", "") + "00" : "DTSTART;VALUE=DATE:" + d, ...(rule ? [rule] : []),
       "SUMMARY:" + esc(n.text || cfg.name), "BEGIN:VALARM", "TRIGGER:PT0M", "ACTION:DISPLAY", "DESCRIPTION:" + esc(n.text || cfg.name), "END:VALARM", "END:VEVENT");
   });
   lines.push("END:VCALENDAR");
@@ -758,18 +767,31 @@ async function playSound(value, loop) {
     source = audio.createBufferSource(); source.buffer = buffer; source.loop = loop; source.connect(audio.destination); source.start();
   } catch (e) { alert("Không phát được âm này."); }
 }
+const tzOf = z => cfg.clocks[z] ? cfg.clocks[z].tz : ""; /* "" = giờ máy */
+/* giờ trên tường của một múi: ngày và số mili giây (tính như UTC để trừ cho nhau) */
+function wallClock(tz, at = Date.now()) {
+  let p;
+  if (tz) {
+    p = {};
+    for (const x of new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(at)) p[x.type] = +x.value;
+  } else {
+    const d = new Date(at);
+    p = { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() };
+  }
+  return { day: iso(p.year, p.month, p.day), ms: Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) };
+}
 function checkAlarms() {
   if (ringing || native) return;
-  const now = new Date(), day = iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
   for (const n of notes) {
+    const { day, ms } = wallClock(tzOf(n.zone || 0));
     if (!occurs(n, day)) continue;
-    const t = timesOf(n).find(t => (d => d >= 0 && d <= 600000)(now - new Date(day + "T" + t)) && !(n.fired || []).includes(day + " " + t) && !n.done);
+    const t = timesOf(n).find(t => (d => d >= 0 && d <= 600000)(ms - Date.parse(day + "T" + t + ":00Z")) && !(n.fired || []).includes(day + " " + t) && !n.done);
     if (!t) continue;
     n.fired = [...(n.fired || []).filter(k => k.startsWith(day)), day + " " + t]; write("magina.notes", notes);
     const buzz = () => navigator.vibrate && navigator.vibrate(300);
     if (n.ring) playSound(n.sound || "tone:bip", true);
     buzz(); ringing = setInterval(buzz, 1000);
-    open("Báo thức " + t, el("p", { textContent: n.text }), btn("Tắt", () => dlg.close(), "p"));
+    open("Báo thức " + t + placeName(n.zone || 0), el("p", { textContent: n.text }), btn("Tắt", () => dlg.close(), "p"));
     dlg.addEventListener("close", () => { clearInterval(ringing); ringing = null; stopSound(); }, { once: true });
     return;
   }
@@ -777,7 +799,7 @@ function checkAlarms() {
 function syncAlarms() {
   if (!native) return;
   const list = [];
-  for (const n of notes) timesOf(n).forEach((time, k) => list.push({ id: (n.id * 31 + k) % 2147483647, day: n.day, time, repeat: n.repeat || "once", days: n.days || [], until: n.until || "", text: n.text, ring: n.ring, sound: n.sound || "tone:bip" }));
+  for (const n of notes) timesOf(n).forEach((time, k) => list.push({ tz: tzOf(n.zone || 0), id: (n.id * 31 + k) % 2147483647, day: n.day, time, repeat: n.repeat || "once", days: n.days || [], until: n.until || "", text: n.text, ring: n.ring, sound: n.sound || "tone:bip" }));
   native.setAlarms(JSON.stringify(list), cfg.name);
 }
 
