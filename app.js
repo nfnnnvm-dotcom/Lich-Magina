@@ -1,6 +1,6 @@
 "use strict";
 const ORIGINAL = "Lịch Magina";
-const CITIES = [["Asia/Ho_Chi_Minh","Hà Nội"],["Asia/Tokyo","Tokyo"],["Asia/Seoul","Seoul"],["Asia/Shanghai","Bắc Kinh"],["Asia/Singapore","Singapore"],["Asia/Kolkata","Ấn Độ"],["Asia/Dubai","Dubai"],["Europe/Moscow","Moscow"],["Europe/Berlin","Berlin"],["Europe/London","London"],["America/New_York","New York"],["America/Los_Angeles","Los Angeles"],["Australia/Sydney","Sydney"],["UTC","UTC"],["Asia/Bangkok","Bangkok"],["Asia/Taipei","Đài Bắc"],["Europe/Paris","Paris"]];
+const CITIES = [["Asia/Ho_Chi_Minh","Hà Nội"],["America/Los_Angeles","Los Angeles"],["Asia/Ho_Chi_Minh","Hồ Chí Minh"],["Asia/Tokyo","Tokyo"],["Asia/Seoul","Seoul"],["Asia/Shanghai","Bắc Kinh"],["Asia/Singapore","Singapore"],["Asia/Kolkata","Ấn Độ"],["Asia/Dubai","Dubai"],["Europe/Moscow","Moscow"],["Europe/Berlin","Berlin"],["Europe/London","London"],["America/New_York","New York"],["Australia/Sydney","Sydney"],["UTC","UTC"],["Asia/Bangkok","Bangkok"],["Asia/Taipei","Đài Bắc"],["Europe/Paris","Paris"]];
 const $ = id => document.getElementById(id);
 const stage = $("stage"), dlg = $("dlg");
 const native = window.Android || null;
@@ -12,6 +12,7 @@ const cfg = Object.assign({ name: ORIGINAL, months: 1, zoom: 1, status: "", stat
   clocks: [{ tz: "Asia/Ho_Chi_Minh", label: "Hà Nội", company: true }],
   layout: null, hidden: [], year: 0 }, read("magina.cfg", {}));
 let notes = read("magina.notes", []);
+let lock = read("magina.lock", null), locked = false, choosing = false; /* mật khẩu khoá app */
 let dayColors = read("magina.daycolors", {}); /* màu nền người dùng chọn cho ngày: "múi|yyyy-mm-dd" -> #rrggbb */
 /* mỗi lịch tự lật tháng riêng và có ghi chú riêng (n.zone = số thứ tự đồng hồ) */
 let offsets = {}, editing = false, backup = null, selected = null, items = [];
@@ -402,7 +403,7 @@ $("eHide").onclick = () => { if (!selected) return alert("Chạm vào một ô t
 function setZoom(z) { cfg.zoom = Math.max(0.5, Math.min(3, z)); saveCfg(); render(); }
 let pinch = null;
 const spread = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-addEventListener("touchstart", e => { if (e.touches.length === 2 && !editing && !dlg.open) pinch = { d: spread(e.touches), z: cfg.zoom, now: cfg.zoom }; }, { passive: true });
+addEventListener("touchstart", e => { if (e.touches.length === 2 && !editing && !dlg.open && !locked) pinch = { d: spread(e.touches), z: cfg.zoom, now: cfg.zoom }; }, { passive: true });
 addEventListener("touchmove", e => {
   if (!pinch || e.touches.length !== 2) return;
   e.preventDefault();
@@ -423,7 +424,7 @@ function showStatus(on) {
 
 /* ---------- hộp thoại ---------- */
 function el(tag, props, ...kids) { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids); return e; }
-function open(title, ...body) { dlg.textContent = ""; dlg.append(el("h3", { textContent: title }), ...body); if (!dlg.open) dlg.showModal(); }
+function open(title, ...body) { dlg.textContent = ""; dlg.append(el("h3", { textContent: title }), ...body); if (!dlg.open) dlg.showModal(); if (locked) raiseLock(); }
 const btn = (t, f, cls) => el("button", { textContent: t, onclick: f, className: cls || "" });
 const row = (...k) => el("div", { className: "row" }, ...k);
 function check(text_, value, onchange) { const i = el("input", { type: "checkbox", checked: value }); i.onchange = () => onchange(i.checked); return row(el("label", null, i, " " + text_)); }
@@ -521,8 +522,8 @@ function noteDialog(day, old, z = 0) {
   const soundRow = row(el("label", { textContent: "Âm báo" }), sounds);
   const picks = row(btn("▶ Nghe thử", () => { primeAudio(); playSound(n.sound, false); }), btn("■ Dừng", stopSound));
   if (native && native.pickSound) {
-    pickers.file = () => { window.onSoundPicked = picked; native.pickSound("file"); };
-    pickers.system = () => { window.onSoundPicked = picked; native.pickSound("system"); };
+    pickers.file = () => { window.onSoundPicked = picked; choosing = true; native.pickSound("file"); };
+    pickers.system = () => { window.onSoundPicked = picked; choosing = true; native.pickSound("system"); };
     choose.push(["pick:file", "📁 File nhạc / ghi âm trên máy…"], ["pick:system", "🔔 Âm báo có sẵn của máy…"]);
   } else {
     const file = el("input", { type: "file", accept: "audio/*,.m4a,.mp3,.wav,.aac,.ogg,.amr,.3gp", hidden: true });
@@ -627,14 +628,17 @@ function clockDialog() {
   const rows = cfg.clocks.map((c, i) => {
     const zones = CITIES.slice();
     if (Intl.supportedValuesOf) for (const z of Intl.supportedValuesOf("timeZone")) if (!zones.some(x => x[0] === z)) zones.push([z, z.replace(/_/g, " ")]);
-    return el("div", null, row(el("b", { textContent: "Đồng hồ " + (i + 1) }), select(zones, c.tz, v => { c.tz = v; c.label = zones.find(z => z[0] === v)[1].split("/").pop(); saveCfg(); render(); })),
+    /* Hà Nội và Hồ Chí Minh chung một múi giờ nên mục chọn phải phân biệt bằng cả tên */
+    const short = z => z[1].split("/").pop(), id = z => z[0] + "|" + short(z);
+    const now = zones.find(z => z[0] === c.tz && short(z) === c.label) || zones.find(z => z[0] === c.tz) || zones[0];
+    return el("div", null, row(el("b", { textContent: "Đồng hồ " + (i + 1) }), select(zones.map(z => [id(z), z[1]]), id(now), v => { const z = zones.find(x => id(x) === v); c.tz = z[0]; c.label = short(z); saveCfg(); render(); })),
       i ? check("Hiện lịch tháng cho múi giờ này", c.cal !== false, v => { c.cal = v; relayout(); }) : "",
       sheetRow(i));
   });
   open("Đồng hồ và múi giờ",
     row(el("label", { textContent: "Số đồng hồ" }), select([0, 1, 2, 3, 4, 5, 6, 8].map(n => [n, n]), cfg.clocks.length, v => {
       v = +v; cfg.clocks.length = Math.min(cfg.clocks.length, v);
-      for (const [tz, l] of CITIES) { if (cfg.clocks.length >= v) break; if (!cfg.clocks.some(c => c.tz === tz)) cfg.clocks.push({ tz, label: l, company: false }); }
+      for (const [tz, l] of CITIES) { if (cfg.clocks.length >= v) break; if (!cfg.clocks.some(c => c.tz === tz && c.label === l)) cfg.clocks.push({ tz, label: l, company: false }); }
       relayout(); clockDialog();
     })), ...rows, row(btn("Xong", () => dlg.close(), "p")));
   if (!cfg.clocks.length) dlg.append(sheetRow(0));
@@ -656,6 +660,7 @@ function menu() {
     ...(native && native.pinWidget ? [row(btn("Đưa lịch ra màn hình chính (widget)", () => { syncWidget(); dlg.close(); setTimeout(() => { if (!native.pinWidget()) alert("Máy này không cho thêm tự động. Hãy nhấn giữ chỗ trống ở màn hình chính → Widget → Lịch Magina."); }, 2000); }, "p"))] : []),
     row(btn("Lịch riêng: nạp / xoá cho từng múi giờ", clockDialog)),
     el("p", { textContent: "Tên đang hiển thị: " + cfg.name + " · Tên gốc: " + ORIGINAL }),
+    row(btn("Mật khẩu khoá app", lockMenu)),
     row(btn("Đóng", () => dlg.close()), ...(native && native.quit ? [btn("Tắt hẳn ứng dụng", () => native.quit())] : [])));
 }
 $("menuBtn").onclick = menu;
@@ -814,10 +819,143 @@ function syncWidget() {
     native.setWidget(JSON.stringify({ status: cfg.showStatus ? cfg.status || cfg.name : "", color: cfg.statusColor, pad: cfg.pad, count, zones }));
   }, 1200);
 }
+/* ---------- mật khẩu khoá app (bản điện thoại) ----------
+   magina.lock = { type: "pin" | "text", len: số chữ số của PIN, salt, hash,
+                   delay: số phút sau khi rời app, 0 = khoá ngay }
+   (bản 4.2 không có type/len: là PIN 4 số)
+   magina.left = lúc rời app; 0 = đang dùng; -1 = đang khoá */
+const lockDlg = el("dialog", { id: "lockDlg" });
+document.body.append(lockDlg);
+lockDlg.addEventListener("cancel", e => e.preventDefault());
+lockDlg.addEventListener("close", () => { if (locked && !lockDlg.open) lockDlg.showModal(); });
+
+async function pinHash(pin, salt) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pin));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+const lockOk = async v => !!lock && await pinHash(v.normalize("NFC"), lock.salt) === lock.hash;
+/* bàn phím số riêng: đủ len số thì gọi done(mã) */
+function pinPad(len, done) {
+  let pin = "";
+  const dots = el("div", { className: "pindots" }), keys = el("div", { className: "pinkeys" });
+  const show = () => dots.textContent = "●".repeat(pin.length) + "○".repeat(len - pin.length);
+  for (const k of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "⌫"]) {
+    if (!k) { keys.append(el("span")); continue; }
+    keys.append(btn(k, () => {
+      if (k === "⌫") pin = pin.slice(0, -1); else if (pin.length < len) pin += k; else return;
+      show();
+      if (pin.length === len) { const full = pin; setTimeout(() => { pin = ""; show(); done(full); }, 120); }
+    }));
+  }
+  show();
+  return el("div", { className: "pin" }, dots, keys);
+}
+/* ô gõ mật khẩu bằng bàn phím máy, có nút Hiện/Ẩn */
+function pwBox(onType, onEnter) {
+  const i = el("input", { type: "password", className: "pw", autocomplete: "off", spellcheck: false, placeholder: "Mật khẩu" });
+  i.setAttribute("autocapitalize", "off"); i.setAttribute("autocorrect", "off"); i.setAttribute("enterkeyhint", "done");
+  const eye = btn("Hiện", () => { const hidden = i.type === "password"; i.type = hidden ? "text" : "password"; eye.textContent = hidden ? "Ẩn" : "Hiện"; });
+  i.oninput = () => onType && onType(i.value);
+  i.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); onEnter(i); } };
+  return el("div", { className: "pwrow" }, i, eye);
+}
+/* hỏi mật khẩu đang đặt: gõ đúng là qua luôn, không cần bấm nút */
+function askLock(msg, pass) {
+  const wrong = () => msg.textContent = "Sai mật khẩu, nhập lại";
+  if (lock.type !== "text") return pinPad(lock.len || 4, async v => (await lockOk(v)) ? pass() : wrong());
+  let done = false;
+  const ok = async v => { if (!done && await lockOk(v) && !done) { done = true; pass(); return true; } return done; };
+  return pwBox(ok, async i => { if (!await ok(i.value)) { wrong(); i.value = ""; } });
+}
+function raiseLock() {
+  const hush = lockDlg.querySelector(".hush"); if (hush) hush.hidden = !ringing;
+  if (lockDlg.open) lockDlg.close();
+  lockDlg.showModal();
+}
+function lockNow() {
+  if (!lock || locked) return;
+  locked = true; write("magina.left", -1);
+  const msg = el("div", { className: "pinmsg", textContent: "Nhập mật khẩu" });
+  if (document.activeElement) document.activeElement.blur();
+  const hush = btn("Tắt chuông báo", () => { dlg.close(); hush.hidden = true; });
+  hush.classList.add("hush");
+  lockDlg.textContent = "";
+  lockDlg.append(el("div", { className: "lockbox" }, el("h3", { textContent: cfg.name || "Lịch Magina" }), msg, askLock(msg, () => {
+    locked = false; write("magina.left", 0); lockDlg.close(); lockDlg.textContent = "";
+  }), hush));
+  raiseLock();
+}
+function appLeft() {
+  if (!lock || locked) return;
+  if (!(read("magina.left", 0) > 0)) write("magina.left", Date.now());
+  if (!lock.delay && !choosing) lockNow();
+}
+function appBack() {
+  const picked = choosing; choosing = false;
+  if (!lock || locked) return;
+  const left = read("magina.left", 0);
+  if (!(left > 0)) return;
+  /* đang chọn file/âm báo của máy thì cho tối thiểu 2 phút, không khoá ngang */
+  const away = Date.now() - left, allow = picked ? Math.max(lock.delay * 60000, 120000) : lock.delay * 60000;
+  if (away < 0 || away >= allow) lockNow(); else write("magina.left", 0);
+}
+window.appLeft = appLeft; window.appBack = appBack;
+document.addEventListener("visibilitychange", () => document.hidden ? appLeft() : appBack());
+addEventListener("pagehide", appLeft);
+addEventListener("pageshow", e => { if (e.persisted) appBack(); });
+document.addEventListener("click", e => { if (e.target.type === "file") choosing = true; }, true);
+document.addEventListener("pointerdown", () => { choosing = false; }, true);
+$("file").addEventListener("click", () => { choosing = true; });
+
+function lockMenu() {
+  if (!lock) return chooseType(0);
+  const msg = el("div", { className: "pinmsg", textContent: "Nhập mật khẩu hiện tại" });
+  open("Mật khẩu khoá app", msg, askLock(msg, lockSettings), row(btn("Huỷ", () => dlg.close())));
+}
+function chooseType(delay) {
+  open("Chọn kiểu mật khẩu",
+    row(btn("Mã PIN 6 số", () => newLock("pin", delay), "p")),
+    row(btn("Mật khẩu gõ bàn phím (từ 6 ký tự)", () => newLock("text", delay), "p")),
+    row(btn("Huỷ", () => dlg.close())));
+}
+/* đặt mật khẩu mới: nhập hai lần giống nhau */
+function newLock(type, delay, first, warn) {
+  const msg = el("div", { className: "pinmsg", textContent: warn || (first ? "Nhập lại lần nữa cho chắc" : type === "pin" ? "Nhập mã PIN mới (6 số)" : "Nhập mật khẩu mới (ít nhất 6 ký tự)") });
+  const take = async v => {
+    v = v.normalize("NFC");
+    if (type === "text" && [...v].length < 6) return void (msg.textContent = "Mật khẩu phải có ít nhất 6 ký tự");
+    if (!first) return newLock(type, delay, v);
+    if (v !== first) return newLock(type, delay, "", "Hai lần không giống nhau, đặt lại");
+    const salt = String(Math.random()).slice(2);
+    lock = { type, len: type === "pin" ? v.length : 0, salt, hash: await pinHash(v, salt), delay };
+    write("magina.lock", lock); write("magina.left", 0);
+    lockSettings();
+  };
+  let field, next = [];
+  if (type === "pin") field = pinPad(6, take);
+  else {
+    field = pwBox(null, i => take(i.value));
+    next = [btn(first ? "Xong" : "Tiếp", () => take(field.querySelector("input").value), "p")];
+  }
+  open("Đặt mật khẩu", msg, field, el("p", { textContent: "Quên mật khẩu thì chỉ còn cách xoá dữ liệu app, ghi chú sẽ mất. Hãy nhớ kỹ." }), row(...next, btn("Huỷ", () => dlg.close())));
+}
+function lockSettings() {
+  open("Mật khẩu khoá app",
+    el("p", { textContent: "Đang bật: " + (lock.type === "text" ? "mật khẩu gõ bàn phím." : "mã PIN " + (lock.len || 4) + " số.") }),
+    row(el("label", { textContent: "Khoá khi rời app" }), select([[0, "Ngay lập tức"], [1, "Sau 1 phút"], [5, "Sau 5 phút"], [10, "Sau 10 phút"]], lock.delay, v => { lock.delay = +v; write("magina.lock", lock); })),
+    row(btn("Đổi mật khẩu", () => chooseType(lock.delay)), btn("Tắt mật khẩu", () => { lock = null; localStorage.removeItem("magina.lock"); localStorage.removeItem("magina.left"); dlg.close(); })),
+    row(btn("Đóng", () => dlg.close(), "p")));
+}
+/* mở app: còn trong thời gian cho phép thì vào thẳng, không thì hỏi mật khẩu */
+if (lock) {
+  const left = read("magina.left", 0), away = Date.now() - left;
+  if (left > 0 && away >= 0 && away < lock.delay * 60000) write("magina.left", 0); else lockNow();
+}
+
 window.onPicked = (value, name) => window.onSoundPicked && window.onSoundPicked(value, name);
 
 /* ---------- khởi động ---------- */
-window.onBack = () => { if (dlg.open) { dlg.close(); return true; } if (editing) { endEdit(false); return true; } return false; };
+window.onBack = () => { if (locked) return false; if (dlg.open) { dlg.close(); return true; } if (editing) { endEdit(false); return true; } return false; };
 let lastDay = "", lastW = 0;
 setInterval(() => {
   const d = calZones().map(z => { const t = todayIn(z); return iso(t.year, t.month, t.day); }).join();
