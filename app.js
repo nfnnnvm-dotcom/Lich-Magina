@@ -309,6 +309,8 @@ function attach(it) {
     showSnap(it, start.mode);
   });
   it.el.addEventListener("pointercancel", () => { start = null; clearSnap(); });
+  /* hộp thoại mở ngay khi nhấc ngón: chặn cú "bấm giả" đi kèm, kẻo nó bấm luôn vào nút nằm dưới ngón tay */
+  it.el.addEventListener("touchend", e => { if (!editing && e.cancelable) e.preventDefault(); });
   it.el.addEventListener("pointerup", e => {
     if (!start) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y; start = null; clearSnap();
@@ -443,7 +445,36 @@ function occurs(n, day) {
   if (day < n.day || (n.until && day > n.until)) return false;
   return n.repeat === "daily" || (n.days || []).includes(new Date(day + "T12:00").getDay());
 }
-const label = n => [n.showTime === false ? "" : timesOf(n).join(" "), n.text].filter(Boolean).join(" ") || "⏰";
+/* "Ghi chú bí mật": chèn câu này trước giờ nhắc và nội dung */
+const SECRET = "Ghi chú bí mật của tôi: ";
+const secretHead = n => n.secret ? SECRET : "";
+const label = n => secretHead(n) + ([n.showTime === false ? "" : timesOf(n).join(" "), n.text].filter(Boolean).join(" ") || "⏰");
+/* nhớ lần tích cuối của "cả ngày" (theo lịch + ngày) và "tất cả"; ghi chú mới theo đó */
+let secretSet = read("magina.secret", { all: false, days: {} });
+/* mặc định của ghi chú mới: cài đặt của ngày đó, rồi đến lần tích "Ghi chú này" gần nhất, rồi đến "tất cả" */
+const secretOfDay = (day, z) => secretSet.days[z + "|" + day] ?? secretSet.all;
+const secretNew = (day, z) => secretSet.days[z + "|" + day] ?? secretSet.last ?? secretSet.all;
+function rememberSecret(day, z, v) {
+  const key = z + "|" + day;
+  secretSet.last = v;
+  if (secretSet.days[key] !== v) delete secretSet.days[key];
+  write("magina.secret", secretSet);
+}
+function setSecret(list, v) {
+  for (const n of list) n.secret = v;
+  write("magina.secret", secretSet); saveNotes(); render();
+}
+const secretDay = (day, z, v) => { secretSet.days[z + "|" + day] = v; setSecret(notesOf(day, z), v); };
+const secretAll = v => { secretSet = { all: v, days: {} }; setSecret(notes, v); };
+/* hai ô "cả ngày" và "tất cả" (áp dụng ngay); single là ô của riêng một ghi chú nếu có */
+function secretBox(day, z, single, changed) {
+  const box = el("div", null, el("div", { textContent: "Ghi chú bí mật" }));
+  const tick = (text_, on, f) => { const r = check(text_, on, f); r.style.margin = "4px 0"; box.append(r); return r.querySelector("input"); };
+  if (single) box.append(single);
+  const ofDay = tick("Tất cả ghi chú trong ngày", secretOfDay(day, z), v => { secretDay(day, z, v); changed(v); });
+  tick("Tất cả ghi chú", secretSet.all, v => { secretAll(v); ofDay.checked = v; changed(v); });
+  return box;
+}
 const bgOf = (day, z = 0) => dayColors[z + "|" + day];
 const BG_COLORS = ["#fff59d", "#ffe0b2", "#ffab91", "#f8bbd0", "#e1bee7", "#c5cae9", "#bbdefb", "#b2ebf2", "#c8e6c9", "#dcedc8", "#d7ccc8", "#e0e0e0"];
 /* hàng chọn màu nền của một ngày: bấm là áp dụng ngay, "Mặc định" trả về màu gốc */
@@ -457,7 +488,7 @@ function bgRow(day, z, changed) {
   for (const c of BG_COLORS) { const b = btn("", () => set(c), "dot"); b.dataset.c = c; b.style.background = c; box.append(b); }
   /* WebView Android không mở được bảng màu riêng nên chỉ thêm ở bản trình duyệt */
   if (!native) { const pick = el("input", { type: "color", value: dayColors[key] || "#ffffff", title: "Màu khác" }); pick.oninput = () => set(pick.value); box.append(el("label", null, "Màu khác ", pick)); }
-  box.append(btn("Mặc định", () => set("")));
+  box.append(btn("Mặc định", () => set("")), btn("Tô nhiều ngày…", () => manyDays(day, z)));
   mark();
   return el("div", null, el("div", { textContent: "Màu nền ngày (bấm là đổi ngay)" }), box);
 }
@@ -470,7 +501,7 @@ const placeName = z => calZones().length > 1 && cfg.clocks[z] ? " · " + cfg.clo
 function dayDialog(day, z = 0) {
   const list = notesOf(day, z);
   if (!list.length) return noteDialog(day, null, z);
-  open("Việc ngày " + vn(day) + placeName(z), bgRow(day, z),
+  open("Việc ngày " + vn(day) + placeName(z), bgRow(day, z), secretBox(day, z, null, () => dayDialog(day, z)),
     ...list.map(n => el("div", { className: "note" }, el("span", { textContent: label(n) + (repeatText(n) ? "  ↻ " + repeatText(n) : ""), style: "color:" + n.color }),
       btn("Sửa", () => noteDialog(day, n, z)), btn("Xoá", () => {
         if (repeatText(n) && !confirm("Đây là ghi chú lặp lại. Xoá tất cả các ngày?")) return;
@@ -478,20 +509,75 @@ function dayDialog(day, z = 0) {
       }))),
     row(btn("Thêm việc", () => noteDialog(day, null, z), "p"), btn("Đóng", () => dlg.close())));
 }
+/* tô màu nền cho nhiều ngày: chạm chọn từng ngày, hoặc chọn nhanh theo thứ trong tháng / cả năm */
+function manyDays(day, z) {
+  let [year, month] = day.split("-").map(Number), color = dayColors[z + "|" + day] || BG_COLORS[0], scope = "month";
+  const picked = new Set();
+  const colors = row(), title = el("b"), grid = el("div", { className: "pickgrid" }), count = el("span");
+  const setColor = c => { color = c; for (const x of colors.querySelectorAll(".dot")) x.classList.toggle("on", x.dataset.c === c); none.classList.toggle("p", !c); };
+  for (const c of BG_COLORS) { const b = btn("", () => setColor(c), "dot"); b.dataset.c = c; b.style.background = c; colors.append(b); }
+  if (!native) { const pick = el("input", { type: "color", value: color, title: "Màu khác" }); pick.oninput = () => setColor(pick.value); colors.append(el("label", null, "Màu khác ", pick)); }
+  const none = btn("Mặc định", () => setColor(""));
+  colors.append(none);
+  const datesOf = m => Array.from({ length: new Date(year, m, 0).getDate() }, (_, i) => iso(year, m, i + 1));
+  const inScope = () => scope === "year" ? Array.from({ length: 12 }, (_, i) => datesOf(i + 1)).flat() : datesOf(month);
+  const weekday = d => new Date(d + "T12:00").getDay();
+  const toggle = list => { const all = list.every(d => picked.has(d)); for (const d of list) all ? picked.delete(d) : picked.add(d); draw(); };
+  const quick = row(...ORDER.map(w => btn(DAYS[w], () => toggle(inScope().filter(d => weekday(d) === w)), "day")), btn("Tất cả", () => toggle(inScope())));
+  const move = step => { const d = new Date(year, month - 1 + step, 1); year = d.getFullYear(); month = d.getMonth() + 1; draw(); };
+  const draw = () => {
+    title.textContent = "Tháng " + month + "/" + year;
+    grid.textContent = "";
+    for (const w of ORDER) grid.append(el("span", { textContent: DAYS[w] }));
+    for (let i = (new Date(year, month - 1, 1).getDay() + 6) % 7; i > 0; i--) grid.append(el("span"));
+    for (const d of datesOf(month)) {
+      const b = btn(+d.slice(8), () => toggle([d]), picked.has(d) ? "sel" : "");
+      b.dataset.d = d; if (dayColors[z + "|" + d]) b.style.background = dayColors[z + "|" + d];
+      grid.append(b);
+    }
+    count.textContent = "Đã chọn " + picked.size + " ngày";
+  };
+  const nav = row(btn("‹", () => move(-1)), title, btn("›", () => move(1)));
+  nav.style.justifyContent = "space-between";
+  open("Tô nhiều ngày" + placeName(z), colors,
+    row(el("label", { textContent: "Chọn nhanh trong" }), select([["month", "tháng đang xem"], ["year", "cả năm đang xem"]], scope, v => scope = v)), quick,
+    nav, grid, row(count, btn("Bỏ chọn hết", () => { picked.clear(); draw(); })),
+    row(btn("Tô màu", () => {
+      if (!picked.size) return alert("Chưa chọn ngày nào.");
+      for (const d of picked) if (color) dayColors[z + "|" + d] = color; else delete dayColors[z + "|" + d];
+      write("magina.daycolors", dayColors); render(); syncWidget(); dlg.close();
+    }, "p"), btn("Huỷ", () => dlg.close())));
+  setColor(color); draw();
+}
 /* một dòng giờ: gõ số, hoặc bấm ô đồng hồ bên cạnh để chọn bằng kim */
 function timeRow(value, box) {
-  const num = (max, v, hint) => el("input", { type: "number", min: 0, max, value: v, placeholder: hint, inputMode: "numeric", className: "tn" });
+  const num = (v, hint) => el("input", { type: "text", value: v, placeholder: hint, inputMode: "numeric", autocomplete: "off", className: "tn" });
   const [h0, m0] = value ? value.split(":") : ["", ""];
-  const h = num(23, h0, "giờ"), m = num(59, m0, "phút"), dial = el("input", { type: "time", value, className: "dial", title: "Chọn trên đồng hồ" });
+  const h = num(h0, "giờ"), m = num(m0, "phút"), dial = el("input", { type: "time", value, className: "dial", title: "Chọn trên đồng hồ" });
   const get = () => h.value === "" && m.value === "" ? "" : pad(Math.min(23, Math.max(0, +h.value || 0))) + ":" + pad(Math.min(59, Math.max(0, +m.value || 0)));
-  h.oninput = m.oninput = () => dial.value = get();
-  for (const i of [h, m]) i.onfocus = () => i.select();
+  /* gõ liền một mạch: 1640 → 16:40, 164 → 16:04, 930 → 09:30 */
+  h.oninput = () => {
+    const d = h.value.replace(/\D/g, ""); h.value = d;
+    if (d.length >= 2 || d > "2") {
+      const cut = d.length >= 2 && +d.slice(0, 2) <= 23 ? 2 : 1, rest = d.slice(cut, cut + 2);
+      h.value = d.slice(0, cut).padStart(2, "0"); m.focus();
+      if (rest) m.value = rest;
+      /* chờ sau khi ô phút nhận con trỏ: có số dư thì gõ tiếp, chưa có thì bôi đen số cũ để gõ đè */
+      setTimeout(() => rest ? m.setSelectionRange(m.value.length, m.value.length) : m.select());
+    }
+    dial.value = get();
+  };
+  m.oninput = () => { m.value = m.value.replace(/\D/g, "").slice(0, 2); dial.value = get(); };
+  for (const i of [h, m]) {
+    i.onfocus = () => { i.select(); setTimeout(() => { if (document.activeElement === i && i.value.length === 2) i.select(); }); };
+    i.onblur = () => { if (i.value.length === 1) i.value = "0" + i.value; };
+  }
   dial.oninput = dial.onchange = () => { [h.value, m.value] = dial.value ? dial.value.split(":") : ["", ""]; };
   const line = row(h, el("b", { textContent: ":" }), m, el("span", { textContent: "🕘" }), dial, btn("✕", () => { if (box.children.length > 1) line.remove(); else h.value = m.value = dial.value = ""; }));
   line.className = "row tr"; line.get = get; box.append(line); return h;
 }
 function noteDialog(day, old, z = 0) {
-  const n = Object.assign({ id: Date.now() % 2000000000, day, time: "", text: "", color: "#d00000", ring: true, sound: "tone:bip", soundName: "", showTime: false, repeat: "once", days: [], until: "", zone: z }, old);
+  const n = Object.assign({ secret: secretNew(day, z), id: Date.now() % 2000000000, day, time: "", text: "", color: "#d00000", ring: true, sound: "tone:bip", soundName: "", showTime: false, repeat: "once", days: [], until: "", zone: z }, old);
   n.days = n.days.slice(); if (!n.sound) n.sound = "tone:bip";
   const txt = el("input", { type: "text", value: n.text, placeholder: "Nội dung ghi chú" });
   const times = el("div");
@@ -553,16 +639,19 @@ function noteDialog(day, old, z = 0) {
   const extra = row();
   if (!native) extra.append(btn("Thêm vào Lịch điện thoại (báo khi đã tắt app)", () => collect() && exportIcs(n)));
   fill(); showRepeat();
+  let ticked = false;
+  const mine = check("Ghi chú này", !!n.secret, v => { n.secret = v; ticked = true; }); mine.style.margin = "4px 0";
+  const secrets = secretBox(day, z, mine, v => { n.secret = v; mine.querySelector("input").checked = v; ticked = false; });
   open("Ghi chú ngày " + vn(day) + placeName(z), bgRow(day, z, () => recolored = true), row(txt),
     el("div", { textContent: "Giờ nhắc (bỏ trống nếu không cần)" }), times, row(btn("＋ Thêm giờ", () => timeRow("", times).focus())),
-    check("Hiện giờ nhắc trên lịch", n.showTime !== false, v => n.showTime = v),
+    check("Hiện giờ nhắc trên lịch", n.showTime !== false, v => n.showTime = v), secrets,
     row(el("label", { textContent: "Lặp lại" }), repeat), week, untilRow,
     check("Kèm chuông (bỏ chọn: chỉ rung)", n.ring, v => n.ring = v), soundRow, pickRow, picks, quiet, colors, extra,
     row(btn("Lưu", () => {
       /* chỉ đổi màu nền, không nhập ghi chú: đóng luôn */
       if (!old && recolored && !txt.value.trim() && ![...times.children].some(x => x.get())) return dlg.close();
       if (!collect()) return;
-      notes = notes.filter(x => x !== old); delete n.done; n.fired = []; notes.push(n); saveNotes(); primeAudio(); dlg.close(); render();
+      notes = notes.filter(x => x !== old); delete n.done; n.fired = []; notes.push(n); if (ticked) rememberSecret(day, z, !!n.secret); saveNotes(); primeAudio(); dlg.close(); render();
     }, "p"), btn("Huỷ", () => dlg.close())));
   dlg.addEventListener("close", stopSound, { once: true });
 }
@@ -579,7 +668,7 @@ function exportIcs(n) {
   (timesOf(n).length ? timesOf(n) : [""]).forEach((t, i) => {
     lines.push("BEGIN:VEVENT", "UID:" + n.id + "-" + i + "@lichmagina", "DTSTAMP:" + new Date().toISOString().replace(/[-:]|\.\d+/g, ""),
       t ? "DTSTART" + (tz ? ";TZID=" + tz : "") + ":" + d + "T" + t.replace(":", "") + "00" : "DTSTART;VALUE=DATE:" + d, ...(rule ? [rule] : []),
-      "SUMMARY:" + esc(n.text || cfg.name), "BEGIN:VALARM", "TRIGGER:PT0M", "ACTION:DISPLAY", "DESCRIPTION:" + esc(n.text || cfg.name), "END:VALARM", "END:VEVENT");
+      "SUMMARY:" + esc(secretHead(n) + (n.text || cfg.name)), "BEGIN:VALARM", "TRIGGER:PT0M", "ACTION:DISPLAY", "DESCRIPTION:" + esc(secretHead(n) + (n.text || cfg.name)), "END:VALARM", "END:VEVENT");
   });
   lines.push("END:VCALENDAR");
   const a = el("a", { href: URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/calendar" })), download: "ghi-chu.ics" });
@@ -791,7 +880,7 @@ function checkAlarms() {
     const buzz = () => navigator.vibrate && navigator.vibrate(300);
     if (n.ring) playSound(n.sound || "tone:bip", true);
     buzz(); ringing = setInterval(buzz, 1000);
-    open("Báo thức " + t + placeName(n.zone || 0), el("p", { textContent: n.text }), btn("Tắt", () => dlg.close(), "p"));
+    open("Báo thức " + t + placeName(n.zone || 0), el("p", { textContent: secretHead(n) + n.text }), btn("Tắt", () => dlg.close(), "p"));
     dlg.addEventListener("close", () => { clearInterval(ringing); ringing = null; stopSound(); }, { once: true });
     return;
   }
@@ -799,7 +888,7 @@ function checkAlarms() {
 function syncAlarms() {
   if (!native) return;
   const list = [];
-  for (const n of notes) timesOf(n).forEach((time, k) => list.push({ tz: tzOf(n.zone || 0), id: (n.id * 31 + k) % 2147483647, day: n.day, time, repeat: n.repeat || "once", days: n.days || [], until: n.until || "", text: n.text, ring: n.ring, sound: n.sound || "tone:bip" }));
+  for (const n of notes) timesOf(n).forEach((time, k) => list.push({ tz: tzOf(n.zone || 0), id: (n.id * 31 + k) % 2147483647, day: n.day, time, repeat: n.repeat || "once", days: n.days || [], until: n.until || "", text: secretHead(n) + n.text, ring: n.ring, sound: n.sound || "tone:bip" }));
   native.setAlarms(JSON.stringify(list), cfg.name);
 }
 
