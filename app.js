@@ -668,8 +668,6 @@ function noteDialog(day, old, z = 0) {
     if (n.repeat === "week" && !n.days.length) { alert("Chọn ít nhất một thứ trong tuần."); return false; }
     return true;
   };
-  const extra = row();
-  if (!native) extra.append(btn("Thêm vào Lịch điện thoại (báo khi đã tắt app)", () => collect() && exportIcs(n)));
   fill(); showRepeat();
   let ticked = false;
   const mine = check("Ghi chú này", !!n.secret, v => { n.secret = v; ticked = true; }); mine.style.margin = "4px 0";
@@ -678,7 +676,7 @@ function noteDialog(day, old, z = 0) {
     el("div", { textContent: "Giờ nhắc (bỏ trống nếu không cần)" }), times, row(btn("＋ Thêm giờ", () => timeRow("", times).focus())),
     check("Hiện giờ nhắc trên lịch", n.showTime !== false, v => n.showTime = v), secrets,
     row(el("label", { textContent: "Lặp lại" }), repeat), week, untilRow,
-    check("Kèm chuông (bỏ chọn: chỉ rung)", n.ring, v => n.ring = v), soundRow, pickRow, picks, quiet, colors, extra,
+    check("Kèm chuông (bỏ chọn: chỉ rung)", n.ring, v => n.ring = v), soundRow, pickRow, picks, quiet, colors,
     row(btn("Lưu", () => {
       /* chỉ đổi màu nền, không nhập ghi chú: đóng luôn */
       if (!old && recolored && !txt.value.trim() && ![...times.children].some(x => x.get())) return dlg.close();
@@ -686,25 +684,6 @@ function noteDialog(day, old, z = 0) {
       notes = notes.filter(x => x !== old); delete n.done; n.fired = []; notes.push(n); if (ticked) rememberSecret(day, z, !!n.secret); saveNotes(); primeAudio(); dlg.close(); render();
     }, "p"), btn("Huỷ", () => dlg.close())));
   dlg.addEventListener("close", stopSound, { once: true });
-}
-function exportIcs(n) {
-  const esc = s => s.replace(/[\\;,]/g, "\\$&").replace(/\n/g, "\\n");
-  let start = n.day; /* ngày đầu tiên thật sự rơi vào quy tắc lặp */
-  for (let i = 0; i < 7 && !occurs(n, start); i++) { const d = new Date(start + "T12:00"); d.setDate(d.getDate() + 1); start = iso(d.getFullYear(), d.getMonth() + 1, d.getDate()); }
-  const tz = timesOf(n).length ? tzOf(n.zone || 0) : "";
-  /* có múi giờ thì UNTIL phải ghi theo UTC: 23:59 ngày cuối ở múi đó */
-  const endUtc = () => { const g = Date.parse(n.until + "T23:59:59Z"); return new Date(g - (wallClock(tz, g).ms - g)).toISOString().replace(/[-:]|\.\d+/g, ""); };
-  const d = start.replace(/-/g, ""), until = n.until ? ";UNTIL=" + (tz ? endUtc() : n.until.replace(/-/g, "") + (timesOf(n).length ? "T235959" : "")) : "";
-  const rule = n.repeat === "daily" ? "RRULE:FREQ=DAILY" + until : n.repeat === "week" ? "RRULE:FREQ=WEEKLY;BYDAY=" + n.days.map(x => ["SU", "MO", "TU", "WE", "TH", "FR", "SA"][x]).join(",") + until : "";
-  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Lich Magina//VI"];
-  (timesOf(n).length ? timesOf(n) : [""]).forEach((t, i) => {
-    lines.push("BEGIN:VEVENT", "UID:" + n.id + "-" + i + "@lichmagina", "DTSTAMP:" + new Date().toISOString().replace(/[-:]|\.\d+/g, ""),
-      t ? "DTSTART" + (tz ? ";TZID=" + tz : "") + ":" + d + "T" + t.replace(":", "") + "00" : "DTSTART;VALUE=DATE:" + d, ...(rule ? [rule] : []),
-      "SUMMARY:" + esc(secretHead(n) + (n.text || cfg.name)), "BEGIN:VALARM", "TRIGGER:PT0M", "ACTION:DISPLAY", "DESCRIPTION:" + esc(secretHead(n) + (n.text || cfg.name)), "END:VALARM", "END:VEVENT");
-  });
-  lines.push("END:VCALENDAR");
-  const a = el("a", { href: URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/calendar" })), download: "ghi-chu.ics" });
-  document.body.append(a); a.click(); a.remove();
 }
 function statusDialog() {
   const i = el("input", { type: "text", value: cfg.status, maxLength: 120, placeholder: "Gõ trạng thái, chèn được ❤️ 😊 🎉" });
@@ -760,6 +739,22 @@ function paintAt(it, x, y) {
 }
 $("pDone").onclick = stopPaint;
 $("pColor").onclick = () => { stopPaint(); paintDialog(); };
+
+/* ---------- iPhone: gửi ghi chú, màu nền, múi giờ sang widget Scriptable ----------
+   Widget không đọc được kho của trang web, nên chuyển dữ liệu qua đường link ngay trong máy. */
+function widgetData() {
+  const zones = cfg.clocks.length ? cfg.clocks : [{ label: "", tz: "" }];
+  return { app: "magina", h12: cfg.h12, lang: cfg.lang, name: cfg.name, status: cfg.showStatus ? cfg.status || cfg.name : "", statusColor: cfg.statusColor,
+    colors: cfg.colors, zones: zones.map(c => ({ label: c.label, tz: c.tz })),
+    notes: notes.map(n => ({ z: n.zone || 0, day: n.day, t: timesOf(n), text: secretHead(n) + n.text, label: label(n), color: n.color, repeat: n.repeat || "once", days: n.days || [], until: n.until || "", ring: n.ring !== false })),
+    bg: dayColors };
+}
+const widgetLink = () => "scriptable:///run/" + encodeURIComponent(cfg.scriptName || "LichMagina") + "?data=" + encodeURIComponent(JSON.stringify(widgetData()));
+function widgetSendDialog() {
+  const name = el("input", { type: "text", value: cfg.scriptName || "LichMagina", autocomplete: "off" });
+  open("Gửi sang widget", el("p", { textContent: "Gõ đúng tên script bạn đặt trong Scriptable, rồi bấm Gửi. Sau mỗi lần sửa ghi chú hoặc màu, hãy gửi lại." }), row(name),
+    row(btn("Gửi", () => { cfg.scriptName = name.value.trim() || "LichMagina"; saveCfg(); location.href = widgetLink(); dlg.close(); }, "p"), btn("Đóng", () => dlg.close())));
+}
 
 function applyName() {
   document.title = cfg.name;
@@ -824,7 +819,7 @@ function menu() {
     row(btn("Đồng hồ, múi giờ", clockDialog), btn("Về tháng hiện tại", () => { offsets = {}; render(); dlg.close(); })),
     row(el("label", { textContent: "Lề phần ngày" }), select([[0, "Sát mép"], [0.02, "Hẹp"], [0.035, "Vừa"], [0.06, "Rộng"]], cfg.pad, v => { cfg.pad = +v; saveCfg(); render(); })),
     row(el("label", { textContent: "Ngôn ngữ thứ trong lịch" }), select([["vi", "Tiếng Việt (CN T2 T3…)"], ["en", "English (Sun Mon Tue…)"]], cfg.lang, v => { cfg.lang = v; saveCfg(); render(); })),
-    row(el("label", { textContent: "Kiểu giờ" }), select([[0, "24 tiếng (16:40)"], [1, "12 tiếng (4:40 PM)"]], cfg.h12 ? 1 : 0, v => { cfg.h12 = !!+v; saveCfg(); render(); })),
+    row(el("label", { textContent: "Kiểu giờ" }), select([[0, "24 tiếng"], [1, "12 tiếng (AM - PM)"]], cfg.h12 ? 1 : 0, v => { cfg.h12 = !!+v; saveCfg(); render(); })),
     check("Hiện số giây của đồng hồ", cfg.secs, v => { cfg.secs = v; saveCfg(); render(); }),
     row(btn("Tô màu chữ", paintDialog, "p")),
     check("Hiện ngày âm", cfg.lunar, v => { cfg.lunar = v; saveCfg(); render(); }),
@@ -834,6 +829,7 @@ function menu() {
     ...(native && native.pinWidget ? [row(btn("Đưa lịch ra màn hình chính (widget)", () => { syncWidget(); dlg.close(); setTimeout(() => { if (!native.pinWidget()) alert("Máy này không cho thêm tự động. Hãy nhấn giữ chỗ trống ở màn hình chính → Widget → Lịch Magina."); }, 2000); }, "p"))] : []),
     row(btn("Lịch riêng: nạp / xoá cho từng múi giờ", clockDialog)),
     el("p", { textContent: "Tên đang hiển thị: " + cfg.name + " · Tên gốc: " + ORIGINAL }),
+    ...(!native ? [row(btn("Gửi sang widget (Scriptable)", widgetSendDialog, "p"))] : []),
     row(btn("Mật khẩu khoá app", lockMenu)),
     row(btn("Đóng", () => dlg.close()), ...(native && native.quit ? [btn("Tắt hẳn ứng dụng", () => native.quit())] : [])));
 }
