@@ -44,6 +44,12 @@ button.p{background:#245ad6;border-color:#245ad6;color:#fff}
 #bar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#f5f5f5;padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:none;flex-wrap:wrap;gap:6px;justify-content:center;box-shadow:0 -2px 8px #0004}
 #bar small{width:100%;text-align:center}
 .edit #bar{display:flex}.edit #menuBtn{display:none}
+#paintBar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#f5f5f5;padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:none;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;box-shadow:0 -2px 8px #0004}
+#pText{width:100%;text-align:center}
+#pSwatch{width:30px;height:30px;border-radius:15px;border:1px solid #777}
+.painting #paintBar{display:flex}.painting #menuBtn{display:none}.painting #stage{margin-bottom:110px}
+.preview{font-size:22px;font-weight:bold}
+.tr.h12 input.tn{width:50px!important}.tr.h12 select{padding:8px 2px}.tr.h12 input.dial{width:88px!important}
 dialog{border:0;border-radius:14px;padding:16px;width:min(94vw,420px);max-height:86vh;overflow:auto;box-shadow:0 8px 40px #0006}
 dialog::backdrop{background:#0007}
 dialog h3{margin:0 0 12px}
@@ -91,6 +97,9 @@ input.pw{flex:1;min-width:0;padding:10px;border:1px solid #bbb;border-radius:8px
  <small>Chạm chọn ô · kéo để di chuyển · kéo 8 nút xanh để đổi cỡ, tự bắt điểm</small>
  <button class="p" id="eSave">Lưu</button><button id="eCancel">Huỷ</button><button id="eHide">Ẩn ô chọn</button>
  <button id="eShow">Hiện lại</button><button id="eReset">Mặc định</button><button id="eSnap"></button>
+</div>
+<div id="paintBar">
+ <span id="pText"></span><span id="pSwatch"></span><button id="pColor">Đổi màu</button><button class="p" id="pDone">Xong</button>
 </div>
 <dialog id="dlg"></dialog>
 <input type="file" id="file" accept="image/*,application/pdf,.pdf" hidden>

@@ -8,7 +8,7 @@ const native = window.Android || null;
 function read(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? d : v; } catch (e) { return d; } }
 function write(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { alert("Không lưu được: " + e.message); } }
 
-const cfg = Object.assign({ name: ORIGINAL, months: 1, zoom: 1, status: "", statusColor: "#2a5bd7", showStatus: false, snap: true, pad: 0.035, lunar: true,
+const cfg = Object.assign({ h12: false, secs: true, colors: {}, lang: "vi", name: ORIGINAL, months: 1, zoom: 1, status: "", statusColor: "#2a5bd7", showStatus: false, snap: true, pad: 0.035, lunar: true,
   clocks: [{ tz: "Asia/Ho_Chi_Minh", label: "Hà Nội", company: true }],
   layout: null, hidden: [], year: 0 }, read("magina.cfg", {}));
 let notes = read("magina.notes", []);
@@ -173,16 +173,27 @@ function text(g, s, size, color, x, y, align = "center", weight = "", family = "
   if (maxW && g.measureText(s).width > maxW) g.font = `${weight} ${Math.max(1, size * maxW / g.measureText(s).width)}px ${family}`;
   g.fillText(s, x, y);
 }
+/* màu chữ người dùng tự tô (menu → Tô màu chữ) */
+const ink = (key, def) => cfg.colors[key] || def;
+/* vẽ chữ và nhớ vùng của nó để chạm vào mà tô màu */
+function mark(it, key, g, ...a) {
+  text(g, ...a);
+  if (!it.hits) return;
+  const [s, , , x, y, align = "center"] = a, width = g.measureText(s).width, size = parseFloat(/([\d.]+)px/.exec(g.font)[1]);
+  const x0 = align === "left" ? x : align === "right" ? x - width : x - width / 2;
+  it.hits.push({ key, x0, y0: y - size / 2, x1: x0 + width, y1: y + size / 2 });
+}
 function draw(it) {
+  it.hits = [];
   const w = it.el.clientWidth, h = it.el.clientHeight, dpr = Math.min(devicePixelRatio || 1, 3);
   if (!w || !h) return;
   const c = it.canvas; c.width = w * dpr; c.height = h * dpr;
   const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (it.id === "status") text(g, cfg.status || cfg.name, h * 0.62, cfg.statusColor, w / 2, h / 2, "center", "bold", "sans-serif", w - 8);
+  if (it.id === "status") mark(it, "status", g, cfg.status || cfg.name, h * 0.62, cfg.statusColor, w / 2, h / 2, "center", "bold", "sans-serif", w - 8);
   else if (it.id.startsWith("clk:")) drawClock(g, it, w, h);
   else if (it.id.startsWith("title:")) {
     const { y, m } = it.month;
-    text(g, y === todayIn(it.cz || 0).year ? "Tháng " + m : m + "-" + y, h * 0.66, "#008000", w / 2, h / 2, "center", "bold", '"Times New Roman",serif', w - 4);
+    mark(it, "title:" + (it.cz || 0), g, y === todayIn(it.cz || 0).year ? "Tháng " + m : m + "-" + y, h * 0.66, ink("title:" + (it.cz || 0), "#008000"), w / 2, h / 2, "center", "bold", '"Times New Roman",serif', w - 4);
   } else drawMonth(g, it, w, h);
 }
 function drawClock(g, it, w, h) {
@@ -192,15 +203,23 @@ function drawClock(g, it, w, h) {
   const gmt = "GMT" + (off < 0 ? "-" : "+") + pad(Math.floor(Math.abs(off) / 60)) + ":" + pad(Math.abs(off) % 60);
   const ls = Math.max(8, Math.min(h * 0.15, w * 0.07)), edge = Math.max(3, Math.min(w, h) * 0.07);
   const gap = h * 0.08; /* khoảng thở giữa giờ và hai dòng chữ */
-  text(g, c.label, ls, "#000", edge, edge + ls / 2, "left", "", "sans-serif", w * 0.62);
-  text(g, pad(p.day) + "/" + pad(p.month), ls, "#777", w - edge, edge + ls / 2, "right", "", "sans-serif", w * 0.34);
-  text(g, gmt, ls, "#777", w - edge, h - edge - ls / 2, "right", "", "sans-serif", w - 2 * edge);
+  const z = it.zone;
+  mark(it, "city:" + z, g, c.label, ls, ink("city:" + z, "#000"), edge, edge + ls / 2, "left", "", "sans-serif", w * 0.62);
+  mark(it, "date:" + z, g, pad(p.day) + "/" + pad(p.month), ls, ink("date:" + z, "#777"), w - edge, edge + ls / 2, "right", "", "sans-serif", w * 0.34);
+  mark(it, "gmt:" + z, g, gmt, ls, ink("gmt:" + z, "#777"), w - edge, h - edge - ls / 2, "right", "", "sans-serif", w - 2 * edge);
   /* khung hẹp thì bỏ giây để giờ vẫn to */
-  const time = pad(p.hour) + ":" + pad(p.minute) + (w >= 150 ? ":" + pad(p.second) : "");
+  const time = (cfg.h12 ? p.hour % 12 || 12 : pad(p.hour)) + ":" + pad(p.minute) + (cfg.secs && w >= 150 ? ":" + pad(p.second) : "");
+  const half = cfg.h12 ? (p.hour < 12 ? " AM" : " PM") : "";
   const space = h - 2 * (ls + edge + gap);
   g.font = "bold 100px sans-serif";
-  const size = Math.min((w - 2 * edge - 4) * 100 / g.measureText(time.replace(/\d/g, "0")).width, space / 0.74);
-  text(g, time, size, "#4169e1", w / 2, h / 2 + size * 0.02, "center", "bold");
+  const wide = g.measureText(time.replace(/\d/g, "0")).width + g.measureText(half).width * 0.45;
+  const size = Math.min((w - 2 * edge - 4) * 100 / wide, space / 0.74), y = h / 2 + size * 0.02, color = ink("time:" + z, "#4169e1");
+  if (!half) return mark(it, "time:" + z, g, time, size, color, w / 2, y, "center", "bold");
+  /* AM/PM viết nhỏ cạnh giờ */
+  g.font = `bold ${size}px sans-serif`; const a = g.measureText(time).width;
+  g.font = `bold ${size * 0.45}px sans-serif`; const b = g.measureText(half).width;
+  mark(it, "time:" + z, g, time, size, color, (w - a - b) / 2, y, "left", "bold");
+  mark(it, "time:" + z, g, half, size * 0.45, color, (w - a - b) / 2 + a, y + size * 0.2, "left", "bold");
 }
 const HEADF = 0.155 / 1.155; /* tỉ lệ hàng thứ so với cả ô tháng */
 const gridOf = (w, h) => { const p = w * cfg.pad, y = (h - p) * HEADF; return { x: p, y, w: w - 2 * p, h: h - p - y }; };
@@ -243,7 +262,7 @@ function drawMonth(g, it, w, h, noToday) {
     for (let d = 1; d <= days; d++) { const col = bgOf(iso(y, m, d), it.cz || 0); if (col) { const c = cellOf(G, y, m, d); g.fillStyle = col; g.fillRect(c.x, c.y, c.w, c.h); } }
     g.globalCompositeOperation = "source-over";
   } else {
-    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].forEach((n, i) => text(g, n, 46 * s, i ? "#000" : "#d00", G.x + (i + 0.5) * G.w / 7, G.y / 2, "center", "", serif));
+    (cfg.lang === "en" ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] : ["CN", "T2", "T3", "T4", "T5", "T6", "T7"]).forEach((n, i) => mark(it, "wd:" + (it.cz || 0) + ":" + i, g, n, 46 * s, ink("wd:" + (it.cz || 0) + ":" + i, i ? "#000" : "#d00"), G.x + (i + 0.5) * G.w / 7, G.y / 2, "center", "", serif));
     const marks = (marksOf(y, it.cz || 0) || {})[m];
     for (let d = 1; d <= days; d++) {
       const col = bgOf(iso(y, m, d), it.cz || 0) || (marks && marks[d] && marks[d][0]);
@@ -321,6 +340,7 @@ function attach(it) {
     const across = Math.abs(dx) > Math.abs(dy), upDown = !across && document.body.classList.contains("fit");
     if (it.month && Math.max(Math.abs(dx), Math.abs(dy)) > 40 && (across || upDown)) { const z = it.cz || 0; offsets[z] = (offsets[z] || 0) + ((across ? dx : dy) < 0 ? 1 : -1) * (cfg.months === 12 ? 12 : 1); render(); return; }
     if (Math.hypot(dx, dy) > 10) return;
+    if (painting !== null) { const b = it.el.getBoundingClientRect(); paintAt(it, e.clientX - b.left, e.clientY - b.top); return; }
     if (it.id === "status") statusDialog();
     else if (it.id.startsWith("clk:")) clockDialog();
     else if (it.id.startsWith("title:")) { delete offsets[it.cz || 0]; render(); }
@@ -448,7 +468,9 @@ function occurs(n, day) {
 /* "Ghi chú bí mật": chèn câu này trước giờ nhắc và nội dung */
 const SECRET = "Ghi chú bí mật của tôi: ";
 const secretHead = n => n.secret ? SECRET : "";
-const label = n => secretHead(n) + ([n.showTime === false ? "" : timesOf(n).join(" "), n.text].filter(Boolean).join(" ") || "⏰");
+/* giờ luôn lưu kiểu 24 tiếng "16:40"; chỉ khi hiện ra mới đổi theo lựa chọn */
+const fmtTime = t => { if (!cfg.h12) return t; const [h, m] = t.split(":").map(Number); return (h % 12 || 12) + ":" + pad(m) + (h < 12 ? " AM" : " PM"); };
+const label = n => secretHead(n) + ([n.showTime === false ? "" : timesOf(n).map(fmtTime).join(" "), n.text].filter(Boolean).join(" ") || "⏰");
 /* nhớ lần tích cuối của "cả ngày" (theo lịch + ngày) và "tất cả"; ghi chú mới theo đó */
 let secretSet = read("magina.secret", { all: false, days: {} });
 /* mặc định của ghi chú mới: cài đặt của ngày đó, rồi đến lần tích "Ghi chú này" gần nhất, rồi đến "tất cả" */
@@ -552,15 +574,25 @@ function manyDays(day, z) {
 /* một dòng giờ: gõ số, hoặc bấm ô đồng hồ bên cạnh để chọn bằng kim */
 function timeRow(value, box) {
   const num = (v, hint) => el("input", { type: "text", value: v, placeholder: hint, inputMode: "numeric", autocomplete: "off", className: "tn" });
-  const [h0, m0] = value ? value.split(":") : ["", ""];
-  const h = num(h0, "giờ"), m = num(m0, "phút"), dial = el("input", { type: "time", value, className: "dial", title: "Chọn trên đồng hồ" });
-  const get = () => h.value === "" && m.value === "" ? "" : pad(Math.min(23, Math.max(0, +h.value || 0))) + ":" + pad(Math.min(59, Math.max(0, +m.value || 0)));
+  const h12 = cfg.h12;
+  /* "16:40" <-> ô giờ, ô phút, AM/PM */
+  const split = t => { if (!t) return ["", "", "AM"]; const [a, b] = t.split(":"); return h12 ? [pad(+a % 12 || 12), b, +a < 12 ? "AM" : "PM"] : [a, b, "AM"]; };
+  const [h0, m0, p0] = split(value);
+  const h = num(h0, "giờ"), m = num(m0, "phút"), half = el("select", { hidden: !h12 }), dial = el("input", { type: "time", value, className: "dial", title: "Chọn trên đồng hồ" });
+  for (const x of ["AM", "PM"]) half.append(el("option", { value: x, textContent: x }));
+  half.value = p0;
+  const hour24 = () => { const x = Math.max(0, +h.value || 0); if (!h12) return Math.min(23, x); return x > 12 ? Math.min(23, x) : x % 12 + (half.value === "PM" ? 12 : 0); };
+  const get = () => h.value === "" && m.value === "" ? "" : pad(hour24()) + ":" + pad(Math.min(59, Math.max(0, +m.value || 0)));
+  half.onchange = () => dial.value = get();
   /* gõ liền một mạch: 1640 → 16:40, 164 → 16:04, 930 → 09:30 */
   h.oninput = () => {
     const d = h.value.replace(/\D/g, ""); h.value = d;
-    if (d.length >= 2 || d > "2") {
+    if (d.length >= 2 || d > (h12 ? "1" : "2")) {
       const cut = d.length >= 2 && +d.slice(0, 2) <= 23 ? 2 : 1, rest = d.slice(cut, cut + 2);
-      h.value = d.slice(0, cut).padStart(2, "0"); m.focus();
+      let hh = +d.slice(0, cut);
+      if (h12 && hh > 12) { hh -= 12; half.value = "PM"; }   /* gõ 16 ở kiểu 12 tiếng = 4 PM */
+      else if (h12 && hh === 0) { hh = 12; half.value = "AM"; }
+      h.value = pad(hh); m.focus();
       if (rest) m.value = rest;
       /* chờ sau khi ô phút nhận con trỏ: có số dư thì gõ tiếp, chưa có thì bôi đen số cũ để gõ đè */
       setTimeout(() => rest ? m.setSelectionRange(m.value.length, m.value.length) : m.select());
@@ -572,9 +604,9 @@ function timeRow(value, box) {
     i.onfocus = () => { i.select(); setTimeout(() => { if (document.activeElement === i && i.value.length === 2) i.select(); }); };
     i.onblur = () => { if (i.value.length === 1) i.value = "0" + i.value; };
   }
-  dial.oninput = dial.onchange = () => { [h.value, m.value] = dial.value ? dial.value.split(":") : ["", ""]; };
-  const line = row(h, el("b", { textContent: ":" }), m, el("span", { textContent: "🕘" }), dial, btn("✕", () => { if (box.children.length > 1) line.remove(); else h.value = m.value = dial.value = ""; }));
-  line.className = "row tr"; line.get = get; box.append(line); return h;
+  dial.oninput = dial.onchange = () => { [h.value, m.value, half.value] = split(dial.value); };
+  const line = row(h, el("b", { textContent: ":" }), m, half, h12 ? "" : el("span", { textContent: "🕘" }), dial, btn("✕", () => { if (box.children.length > 1) line.remove(); else h.value = m.value = dial.value = ""; }));
+  line.className = "row tr" + (h12 ? " h12" : ""); line.get = get; box.append(line); return h;
 }
 function noteDialog(day, old, z = 0) {
   const n = Object.assign({ secret: secretNew(day, z), id: Date.now() % 2000000000, day, time: "", text: "", color: "#d00000", ring: true, sound: "tone:bip", soundName: "", showTime: false, repeat: "once", days: [], until: "", zone: z }, old);
@@ -689,6 +721,46 @@ function statusDialog() {
   }, "p"), btn("Huỷ", () => dlg.close())));
   setColor(color);
 }
+/* ---------- tô màu chữ: chọn màu rồi chạm vào chữ nào thì chữ đó đổi màu ---------- */
+let painting = null;                 /* null = không tô; "" = trả về màu mặc định; "#rrggbb" */
+let paintColor = "#e69bfd";
+const toHex = c => "#" + c.map(v => Math.min(255, Math.max(0, Math.round(+v || 0))).toString(16).padStart(2, "0")).join("");
+const toRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function paintDialog() {
+  const rgb = ["R", "G", "B"].map(k => el("input", { type: "number", min: 0, max: 255, inputMode: "numeric", className: "tn", title: k }));
+  const view = el("span", { className: "preview", textContent: "Hà Nội 16:40" });
+  const set = (c, typing) => { paintColor = c; view.style.color = c; if (!typing) toRgb(c).forEach((v, i) => rgb[i].value = v); };
+  for (const i of rgb) { i.oninput = () => set(toHex(rgb.map(x => x.value)), true); i.onfocus = () => i.select(); }
+  const colors = row();
+  for (const c of ["#000000", "#777777", "#d00000", "#ff6d00", "#f4b400", "#008000", "#00897b", "#4169e1", "#0033cc", "#8e24aa", "#e69bfd", "#e91e63", "#795548"]) {
+    const b = btn("", () => set(c), "dot"); b.style.background = c; colors.append(b);
+  }
+  /* WebView Android không mở được bảng màu riêng nên chỉ thêm ở bản trình duyệt */
+  if (!native) { const pick = el("input", { type: "color", value: paintColor }); pick.oninput = () => set(pick.value); colors.append(el("label", null, "Bảng màu ", pick)); }
+  set(paintColor);
+  open("Tô màu chữ", colors, row(el("b", { textContent: "R G B" }), ...rgb), row(view),
+    el("p", { textContent: "Bấm Bắt đầu tô, rồi chạm vào chữ muốn đổi màu: tên nơi, giờ, ngày, múi giờ, tên tháng, thứ, dòng trạng thái." }),
+    row(btn("Bắt đầu tô", () => { dlg.close(); startPaint(paintColor); }, "p"), btn("Trả từng chữ về mặc định", () => { dlg.close(); startPaint(""); })),
+    row(btn("Trả tất cả về mặc định", () => { cfg.colors = {}; cfg.statusColor = "#2a5bd7"; saveCfg(); render(); dlg.close(); }), btn("Đóng", () => dlg.close())));
+}
+function startPaint(color) {
+  painting = color; document.body.classList.add("painting");
+  $("pSwatch").style.background = color || "#fff";
+  $("pText").textContent = color ? "Chạm vào chữ để tô màu này" : "Chạm vào chữ để trả về màu mặc định";
+}
+function stopPaint() { painting = null; document.body.classList.remove("painting"); }
+function paintAt(it, x, y) {
+  let best = null, near = 18;
+  for (const h of it.hits || []) { const d = Math.hypot(Math.max(h.x0 - x, 0, x - h.x1), Math.max(h.y0 - y, 0, y - h.y1)); if (d < near) { near = d; best = h; } }
+  if (!best) return;
+  if (best.key === "status") cfg.statusColor = painting || "#2a5bd7";
+  else if (painting) cfg.colors[best.key] = painting;
+  else delete cfg.colors[best.key];
+  saveCfg(); items.forEach(draw);
+}
+$("pDone").onclick = stopPaint;
+$("pColor").onclick = () => { stopPaint(); paintDialog(); };
+
 function applyName() {
   document.title = cfg.name;
   const m = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (m) m.content = cfg.name;
@@ -751,6 +823,10 @@ function menu() {
     row(el("label", { textContent: "Số tháng hiển thị" }), select([1, 2, 3, 4, 6, 12].map(n => [n, n === 12 ? "12 (cả năm)" : n]), cfg.months, v => { cfg.months = +v; offsets = {}; relayout(); })),
     row(btn("Đồng hồ, múi giờ", clockDialog), btn("Về tháng hiện tại", () => { offsets = {}; render(); dlg.close(); })),
     row(el("label", { textContent: "Lề phần ngày" }), select([[0, "Sát mép"], [0.02, "Hẹp"], [0.035, "Vừa"], [0.06, "Rộng"]], cfg.pad, v => { cfg.pad = +v; saveCfg(); render(); })),
+    row(el("label", { textContent: "Ngôn ngữ thứ trong lịch" }), select([["vi", "Tiếng Việt (CN T2 T3…)"], ["en", "English (Sun Mon Tue…)"]], cfg.lang, v => { cfg.lang = v; saveCfg(); render(); })),
+    row(el("label", { textContent: "Kiểu giờ" }), select([[0, "24 tiếng (16:40)"], [1, "12 tiếng (4:40 PM)"]], cfg.h12 ? 1 : 0, v => { cfg.h12 = !!+v; saveCfg(); render(); })),
+    check("Hiện số giây của đồng hồ", cfg.secs, v => { cfg.secs = v; saveCfg(); render(); }),
+    row(btn("Tô màu chữ", paintDialog, "p")),
     check("Hiện ngày âm", cfg.lunar, v => { cfg.lunar = v; saveCfg(); render(); }),
     check("Hiện trạng thái", cfg.showStatus && !cfg.hidden.includes("status"), showStatus),
     row(btn("Sửa trạng thái", statusDialog)),
@@ -880,7 +956,7 @@ function checkAlarms() {
     const buzz = () => navigator.vibrate && navigator.vibrate(300);
     if (n.ring) playSound(n.sound || "tone:bip", true);
     buzz(); ringing = setInterval(buzz, 1000);
-    open("Báo thức " + t + placeName(n.zone || 0), el("p", { textContent: secretHead(n) + n.text }), btn("Tắt", () => dlg.close(), "p"));
+    open("Báo thức " + fmtTime(t) + placeName(n.zone || 0), el("p", { textContent: secretHead(n) + n.text }), btn("Tắt", () => dlg.close(), "p"));
     dlg.addEventListener("close", () => { clearInterval(ringing); ringing = null; stopSound(); }, { once: true });
     return;
   }
@@ -927,7 +1003,7 @@ function syncWidget() {
       }
       return { tz: k.tz, label: k.label, cal, months };
     });
-    native.setWidget(JSON.stringify({ status: cfg.showStatus ? cfg.status || cfg.name : "", color: cfg.statusColor, pad: cfg.pad, count, zones }));
+    native.setWidget(JSON.stringify({ status: cfg.showStatus ? cfg.status || cfg.name : "", color: cfg.statusColor, pad: cfg.pad, lang: cfg.lang, h12: cfg.h12, colors: cfg.colors, count, zones }));
   }, 1200);
 }
 /* ---------- mật khẩu khoá app (bản điện thoại) ----------
